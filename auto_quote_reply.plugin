@@ -1,0 +1,104 @@
+import traceback
+from typing import Optional
+
+from base_plugin import BasePlugin, HookResult, HookStrategy, XposedHook
+
+from java import jint, jclass
+from java.util import Locale
+
+Integer = jclass("java.lang.Integer")
+ChatActivity = jclass("org.telegram.ui.ChatActivity")
+R = jclass("org.telegram.messenger.R")
+ChatObject = jclass("org.telegram.messenger.ChatObject")
+
+__name__ = "اقتباس تلقائي"
+__description__ = "رد بشكل اقتباس تلقائي"
+__icon__ = "msg_reply"
+__version__ = "1.0"
+__id__ = "quoteReply"
+__author__ = "@DRR_R2"
+__min_version__ = "11.12.1"
+
+class RemoveQuoteIconHook(XposedHook):
+    def __init__(self):
+        super().__init__()
+        self.empty_drawable = jint(R.drawable.field_carret_empty)
+
+    def before_hooked_method(self, param):
+        if param.args and param.args[0] == R.drawable.mini_quote:
+            param.args[0] = self.empty_drawable
+
+class Locales:
+    en = {
+        "exception_message": "An exception occurred in plugin",
+    }
+    ar = {
+        "exception_message": "حدث خطأ في البلوقن",
+    }
+    default = en
+
+def localise(key: str) -> str:
+    try:
+        LOCALE = Locale.getDefault().getLanguage()
+        locale_dict = getattr(Locales, LOCALE, Locales.default)
+        return locale_dict.get(key, Locales.default.get(key, key))
+    except:
+        return key
+
+class QuoteReply(BasePlugin):
+    def __init__(self, *args, **kwargs):
+        super().__init__()
+        self.remove_quote_hook = None
+
+    def on_plugin_load(self):
+        self.add_on_send_message_hook()
+        self._hook_if_needed()
+
+    def on_plugin_unload(self):
+        self._unhook()
+
+    def on_send_message_hook(self, account, params):
+        try:
+            if (
+                params.replyToMsg is None
+                or params.replyQuote is not None
+            ):
+                return HookResult()
+
+            reply_quote_class = jclass("org.telegram.ui.ChatActivity$ReplyQuote")
+            reply_quote_from_method = getattr(reply_quote_class, "from")
+            params.replyQuote = reply_quote_from_method(params.replyToMsg)
+
+            return HookResult(strategy=HookStrategy.MODIFY, params=params)
+        except Exception:
+            params.message = f"{localise('exception_message')} {__name__}:\n\n{traceback.format_exc().strip()}"
+            return HookResult(strategy=HookStrategy.MODIFY_FINAL, params=params)
+
+    def _get_res_controller(self):
+        for class_path in ["com.exteragram.messenger.icons.BaseIconSet", "com.exteragram.messenger.icons.IconPackType"]:
+            try:
+                return jclass(class_path)
+            except:
+                continue
+        return None
+
+    def _hook_if_needed(self, hide_quote_icon: Optional[bool] = True):
+        if self.remove_quote_hook is not None:
+            return
+
+        if hide_quote_icon:
+            try:
+                res_controller = self._get_res_controller()
+                if res_controller:
+                    method = res_controller.getClass().getDeclaredMethod("getIcon", Integer.TYPE)
+                    self.remove_quote_hook = self.hook_method(method, RemoveQuoteIconHook())
+            except:
+                pass
+
+    def _unhook(self):
+        if self.remove_quote_hook is not None:
+            try:
+                self.unhook_method(self.remove_quote_hook)
+            except:
+                pass
+            self.remove_quote_hook = None
